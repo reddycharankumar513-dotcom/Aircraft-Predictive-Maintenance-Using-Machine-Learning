@@ -172,6 +172,17 @@ python generate_synthetic_data.py --units 50 --min-cycles 140 --max-cycles 320 -
 python -m pytest tests/ -v
 ```
 
+### 6. Cloud Deployment (Streamlit Community Cloud, Render, or Docker)
+Because `app.py` is a stateful **Streamlit** WebSocket application (not a WSGI/ASGI serverless endpoint), deploy it on a Streamlit-compatible host rather than Vercel serverless functions (which throw `PYTHON_ENTRYPOINT_NOT_FOUND` when scanning `app.py`):
+
+- **Streamlit Community Cloud (Recommended):** Connect this GitHub repository on [share.streamlit.io](https://share.streamlit.io/) with main file path `app.py`.
+- **Render:** Create a Blueprint or Web Service using the included `render.yaml` (`pip install -r requirements.txt` and `streamlit run app.py --server.port=$PORT --server.address=0.0.0.0 --server.headless=true`).
+- **Docker:** Build and run using the included `Dockerfile`:
+  ```bash
+  docker build -t aircraft-predictive-maintenance .
+  docker run -p 8501:8501 aircraft-predictive-maintenance
+  ```
+
 ---
 
 ## 6. Model Benchmark & Empirical Results

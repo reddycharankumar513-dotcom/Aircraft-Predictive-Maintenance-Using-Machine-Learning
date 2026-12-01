@@ -15,8 +15,8 @@ env/
 .coverage
 htmlcov/
 
-# Streamlit local state
-.streamlit/
+# Streamlit local secrets (keep config.toml tracked)
+.streamlit/secrets.toml
 
 # OS specific
 .DS_Store
