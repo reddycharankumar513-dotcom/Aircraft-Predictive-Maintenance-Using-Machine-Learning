@@ -138,11 +138,15 @@ pip install -r requirements.txt
 
 ## 5. Execution Commands
 
-### 1. Launch the Interactive Streamlit Dashboard
+### 1. Launch the Web Dashboard
 ```bash
-streamlit run app.py
+# Vercel / FastAPI Web Dashboard (http://localhost:8000)
+uvicorn app:app --reload
+
+# Optional: Interactive Streamlit Dashboard (install requirements-streamlit.txt first)
+pip install -r requirements-streamlit.txt
+streamlit run streamlit_app.py
 ```
-*Access the application in your browser at `http://localhost:8501`.*
 
 ### 2. Train Models with GroupKFold Cross-Validation (CLI)
 ```bash
@@ -172,11 +176,10 @@ python generate_synthetic_data.py --units 50 --min-cycles 140 --max-cycles 320 -
 python -m pytest tests/ -v
 ```
 
-### 6. Cloud Deployment (Streamlit Community Cloud, Render, or Docker)
-Because `app.py` is a stateful **Streamlit** WebSocket application (not a WSGI/ASGI serverless endpoint), deploy it on a Streamlit-compatible host rather than Vercel serverless functions (which throw `PYTHON_ENTRYPOINT_NOT_FOUND` when scanning `app.py`):
-
-- **Streamlit Community Cloud (Recommended):** Connect this GitHub repository on [share.streamlit.io](https://share.streamlit.io/) with main file path `app.py`.
-- **Render:** Create a Blueprint or Web Service using the included `render.yaml` (`pip install -r requirements.txt` and `streamlit run app.py --server.port=$PORT --server.address=0.0.0.0 --server.headless=true`).
+### 6. Cloud Deployment (Vercel, Streamlit Community Cloud, Render, or Docker)
+- **Vercel (Zero-Config FastAPI):** `app.py` exports a top-level FastAPI `app` instance with the interactive Plotly.js dashboard and REST API (`/api/fleet`, `/api/predict`, `/api/upload`, `/api/dispatch.csv`). Connect this GitHub repository in Vercel and deploy directly.
+- **Streamlit Community Cloud:** Connect this repository on [share.streamlit.io](https://share.streamlit.io/) with main file path `streamlit_app.py` (uses `requirements-streamlit.txt` if selected or install dependencies).
+- **Render:** Create a Blueprint or Web Service using the included `render.yaml` (`streamlit run streamlit_app.py`).
 - **Docker:** Build and run using the included `Dockerfile`:
   ```bash
   docker build -t aircraft-predictive-maintenance .

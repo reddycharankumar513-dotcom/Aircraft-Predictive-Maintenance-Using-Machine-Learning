@@ -1,0 +1,707 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Airbus Predictive Maintenance | Turbofan RUL</title>
+  <script src="https://cdn.plot.ly/plotly-2.35.2.min.js"></script>
+  <style>
+    :root {
+      --navy: #00205B;
+      --blue: #1E40AF;
+      --accent: #2563EB;
+      --bg: #F8FAFC;
+      --card: #FFFFFF;
+      --border: #E2E8F0;
+      --text: #0F172A;
+      --muted: #475569;
+    }
+    * { box-sizing: border-box; }
+    body {
+      margin: 0;
+      font-family: 'Segoe UI', system-ui, -apple-system, sans-serif;
+      background: var(--bg);
+      color: var(--text);
+    }
+    .layout {
+      display: grid;
+      grid-template-columns: 290px 1fr;
+      min-height: 100vh;
+    }
+    aside {
+      background: #FFFFFF;
+      border-right: 1px solid var(--border);
+      padding: 20px;
+      display: flex;
+      flex-direction: column;
+      gap: 16px;
+    }
+    .brand {
+      display: flex;
+      align-items: center;
+      gap: 10px;
+    }
+    .brand h2 {
+      margin: 0;
+      font-size: 1.15rem;
+      color: var(--navy);
+    }
+    .brand small {
+      color: var(--muted);
+      display: block;
+    }
+    label {
+      display: block;
+      font-size: 0.85rem;
+      font-weight: 600;
+      color: var(--muted);
+      margin-bottom: 6px;
+    }
+    select, input[type="number"], input[type="range"], input[type="file"] {
+      width: 100%;
+      padding: 8px 10px;
+      border: 1px solid #CBD5E1;
+      border-radius: 6px;
+      font-size: 0.9rem;
+      background: #FFF;
+    }
+    button {
+      background: var(--navy);
+      color: #FFF;
+      border: none;
+      border-radius: 6px;
+      padding: 9px 14px;
+      font-weight: 600;
+      cursor: pointer;
+      font-size: 0.9rem;
+    }
+    button:hover { background: var(--blue); }
+    button.secondary {
+      background: #EFF6FF;
+      color: var(--navy);
+      border: 1px solid #BFDBFE;
+    }
+    .tier-legend {
+      border-top: 1px solid var(--border);
+      padding-top: 12px;
+      font-size: 0.84rem;
+      line-height: 1.65;
+    }
+    main {
+      padding: 24px 28px;
+      max-width: 1360px;
+      width: 100%;
+    }
+    header h1 {
+      margin: 0 0 4px;
+      color: var(--navy);
+      font-size: 1.75rem;
+    }
+    header p {
+      margin: 0 0 12px;
+      color: var(--muted);
+    }
+    .badge {
+      display: inline-block;
+      padding: 4px 12px;
+      border-radius: 9999px;
+      font-size: 0.82rem;
+      font-weight: 600;
+    }
+    .badge-real { background: #DBEAFE; color: #1E40AF; border: 1px solid #BFDBFE; }
+    .badge-synth { background: #FEF3C7; color: #92400E; border: 1px solid #FDE68A; }
+    .tabs {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 8px;
+      margin: 18px 0;
+      border-bottom: 1px solid var(--border);
+      padding-bottom: 10px;
+    }
+    .tab-btn {
+      background: #FFFFFF;
+      color: var(--muted);
+      border: 1px solid var(--border);
+    }
+    .tab-btn.active {
+      background: var(--navy);
+      color: #FFFFFF;
+      border-color: var(--navy);
+    }
+    .panel { display: none; }
+    .panel.active { display: block; }
+    .kpi-grid {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(170px, 1fr));
+      gap: 14px;
+      margin-bottom: 18px;
+    }
+    .card {
+      background: var(--card);
+      border: 1px solid var(--border);
+      border-radius: 10px;
+      padding: 16px;
+      box-shadow: 0 1px 2px rgba(15, 23, 42, 0.04);
+    }
+    .kpi-label { font-size: 0.8rem; color: var(--muted); font-weight: 600; }
+    .kpi-value { font-size: 1.55rem; font-weight: 700; color: var(--text); margin-top: 4px; }
+    .grid-2 {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(360px, 1fr));
+      gap: 16px;
+      margin-bottom: 18px;
+    }
+    .grid-3 {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(220px, 1fr));
+      gap: 14px;
+      margin-bottom: 16px;
+    }
+    .callout {
+      background: #F0F9FF;
+      border-left: 4px solid #0284C7;
+      padding: 12px 16px;
+      border-radius: 0 8px 8px 0;
+      margin: 10px 0;
+      font-size: 0.9rem;
+    }
+    table {
+      width: 100%;
+      border-collapse: collapse;
+      font-size: 0.86rem;
+    }
+    th, td {
+      text-align: left;
+      padding: 8px 10px;
+      border-bottom: 1px solid var(--border);
+    }
+    th {
+      background: #F1F5F9;
+      color: var(--navy);
+      font-weight: 600;
+      position: sticky;
+      top: 0;
+    }
+    .table-wrap {
+      max-height: 380px;
+      overflow: auto;
+      border: 1px solid var(--border);
+      border-radius: 8px;
+      background: #FFF;
+    }
+    .risk-pill {
+      display: inline-block;
+      padding: 2px 9px;
+      border-radius: 999px;
+      color: #FFF;
+      font-weight: 700;
+      font-size: 0.76rem;
+    }
+    .status-line {
+      font-size: 0.86rem;
+      color: var(--muted);
+      margin-top: 4px;
+    }
+    @media (max-width: 900px) {
+      .layout { grid-template-columns: 1fr; }
+      aside { border-right: none; border-bottom: 1px solid var(--border); }
+    }
+  </style>
+</head>
+<body>
+  <div class="layout">
+    <aside>
+      <div class="brand">
+        <span style="font-size:1.8rem;">✈️</span>
+        <div>
+          <h2>Fleet Telemetry Hub</h2>
+          <small>Airbus Skywise Aligned</small>
+        </div>
+      </div>
+
+      <div>
+        <label for="datasetSelect">Data Source Selection</label>
+        <select id="datasetSelect">
+          <option value="FD001" selected>NASA C-MAPSS Benchmark (FD001)</option>
+          <option value="FD002">NASA C-MAPSS Multi-Condition (FD002)</option>
+          <option value="FD003">NASA C-MAPSS Dual-Fault (FD003)</option>
+          <option value="FD004">NASA C-MAPSS Full Fleet (FD004)</option>
+          <option value="SYNTHETIC">Synthetic Demonstration Fleet</option>
+        </select>
+      </div>
+
+      <div>
+        <label for="rulClipInput">Piecewise RUL Clip: <span id="rulClipLabel">125</span> cycles</label>
+        <input id="rulClipInput" type="range" min="80" max="200" step="5" value="125" />
+      </div>
+
+      <button id="reloadBtn">Load Fleet Telemetry</button>
+
+      <div style="border-top:1px solid var(--border); padding-top:12px;">
+        <label for="csvUploadInput">Or Upload Custom Telemetry CSV/TSV</label>
+        <input id="csvUploadInput" type="file" accept=".csv,.tsv,.txt" />
+        <button id="uploadBtn" class="secondary" style="width:100%; margin-top:8px;">Analyze Uploaded CSV</button>
+      </div>
+
+      <div class="tier-legend">
+        <strong>Airbus Maintenance Tiers</strong><br />
+        <span style="color:#DC2626; font-weight:700;">CRITICAL</span>: &le; 30 cycles (AOG Alert)<br />
+        <span style="color:#EA580C; font-weight:700;">HIGH</span>: 31–75 cycles (Turnaround)<br />
+        <span style="color:#CA8A04; font-weight:700;">MEDIUM</span>: 76–125 cycles (Polling)<br />
+        <span style="color:#16A34A; font-weight:700;">LOW</span>: &gt; 125 cycles (Nominal)
+      </div>
+    </aside>
+
+    <main>
+      <header>
+        <h1>Aircraft Engine Predictive Maintenance System</h1>
+        <p>Aero-Turbofan Health Monitoring, Causal Degradation Modeling &amp; Dispatch Risk Analytics</p>
+        <span id="datasetBadge" class="badge badge-real">Loading telemetry...</span>
+        <div id="loadingStatus" class="status-line"></div>
+      </header>
+
+      <div class="tabs">
+        <button class="tab-btn active" data-tab="tab1">Data Quality &amp; Audit</button>
+        <button class="tab-btn" data-tab="tab2">Flight Telemetry &amp; EDA</button>
+        <button class="tab-btn" data-tab="tab3">Model Benchmark &amp; CV</button>
+        <button class="tab-btn" data-tab="tab4">Fleet Health Monitor</button>
+        <button class="tab-btn" data-tab="tab5">Dispatch Action Plan</button>
+        <button class="tab-btn" data-tab="tab6">Methodology</button>
+      </div>
+
+      <!-- TAB 1 -->
+      <section id="tab1" class="panel active">
+        <div class="kpi-grid" id="auditKpis"></div>
+        <div class="grid-2">
+          <div class="card">
+            <h3 style="margin-top:0;">Schema &amp; Data Cleanliness</h3>
+            <div id="auditDetails"></div>
+          </div>
+          <div class="card">
+            <h3 style="margin-top:0;">Operational Life Distribution</h3>
+            <div id="lifespanPlot" style="height:260px;"></div>
+          </div>
+        </div>
+        <div class="card">
+          <h3 style="margin-top:0;">Raw Telemetry Sample</h3>
+          <div class="table-wrap" id="sampleTableWrap"></div>
+        </div>
+      </section>
+
+      <!-- TAB 2 -->
+      <section id="tab2" class="panel">
+        <div class="grid-2">
+          <div class="card">
+            <h3 style="margin-top:0;">Sensor Channel Controls</h3>
+            <label for="sensorSelect">Select Sensor Channel</label>
+            <select id="sensorSelect"></select>
+            <div id="sensorMetaBox" class="callout"></div>
+            <label for="unitsInput">Engine Units (comma-separated, e.g. 1,2,3,4,5)</label>
+            <input id="unitsInput" type="text" value="1,2,3,4,5" style="width:100%; padding:8px; border:1px solid #CBD5E1; border-radius:6px; margin-bottom:10px;" />
+            <button id="updateSensorBtn">Update Sensor Plots</button>
+          </div>
+          <div class="card">
+            <h3 style="margin-top:0;">Degradation Trajectory</h3>
+            <div id="sensorTracePlot" style="height:360px;"></div>
+          </div>
+        </div>
+        <div class="card">
+          <h3 style="margin-top:0;">Sensor Divergence by Engine Life Phase</h3>
+          <div id="sensorBoxPlot" style="height:360px;"></div>
+        </div>
+      </section>
+
+      <!-- TAB 3 -->
+      <section id="tab3" class="panel">
+        <div class="card" style="margin-bottom:16px;">
+          <h3 style="margin-top:0;">Out-of-Fold GroupKFold Benchmark (Strictly Partitioned by unit_nr)</h3>
+          <div class="table-wrap" id="benchmarkTableWrap"></div>
+        </div>
+        <div class="grid-2">
+          <div class="card"><div id="parityPlot" style="height:360px;"></div></div>
+          <div class="card"><div id="residualPlot" style="height:360px;"></div></div>
+        </div>
+        <div class="card"><div id="fiPlot" style="height:400px;"></div></div>
+      </section>
+
+      <!-- TAB 4 -->
+      <section id="tab4" class="panel">
+        <div class="card" style="margin-bottom:16px;">
+          <h3 style="margin-top:0;">Engine Unit RUL Inspection</h3>
+          <div style="display:flex; gap:12px; align-items:end; flex-wrap:wrap; margin-bottom:14px;">
+            <div style="min-width:220px;">
+              <label for="unitSelect">Select Aircraft Engine Unit</label>
+              <select id="unitSelect"></select>
+            </div>
+            <button id="inspectUnitBtn">Inspect Unit</button>
+          </div>
+          <div class="grid-3" id="unitCards"></div>
+          <div id="unitTrajectoryPlot" style="height:380px;"></div>
+        </div>
+
+        <div class="card">
+          <h3 style="margin-top:0;">Interactive Manual Sensor Simulator</h3>
+          <div class="grid-3">
+            <div><label>Operational Cycles</label><input id="sim_cycles" type="number" value="150" /></div>
+            <div><label>T24 - LPC Outlet Temp [s_2]</label><input id="sim_s2" type="number" step="0.1" value="642.5" /></div>
+            <div><label>T30 - HPC Outlet Temp [s_3]</label><input id="sim_s3" type="number" step="0.5" value="1590.0" /></div>
+            <div><label>T50 - LPT Outlet Temp [s_4]</label><input id="sim_s4" type="number" step="0.5" value="1410.0" /></div>
+            <div><label>P30 - HPC Outlet Pressure [s_7]</label><input id="sim_s7" type="number" step="0.5" value="553.0" /></div>
+            <div><label>Ps30 - HPC Static Pressure [s_11]</label><input id="sim_s11" type="number" step="0.1" value="47.5" /></div>
+            <div><label>BPR - Bypass Ratio [s_15]</label><input id="sim_s15" type="number" step="0.01" value="8.45" /></div>
+            <div><label>Fuel Flow Ratio [s_12]</label><input id="sim_s12" type="number" step="0.1" value="521.5" /></div>
+            <div><label>Bleed Enthalpy [s_17]</label><input id="sim_s17" type="number" step="1" value="393" /></div>
+          </div>
+          <button id="runSimBtn">Predict RUL</button>
+          <div id="simResultBox" class="callout" style="display:none; margin-top:14px;"></div>
+        </div>
+      </section>
+
+      <!-- TAB 5 -->
+      <section id="tab5" class="panel">
+        <div class="kpi-grid" id="tierKpis"></div>
+        <div class="card">
+          <div style="display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:10px; margin-bottom:12px;">
+            <div style="display:flex; gap:12px; align-items:center; flex-wrap:wrap;">
+              <strong>Filter Tiers:</strong>
+              <label style="display:inline-flex; gap:4px; margin:0;"><input type="checkbox" class="tierFilter" value="CRITICAL" checked /> CRITICAL</label>
+              <label style="display:inline-flex; gap:4px; margin:0;"><input type="checkbox" class="tierFilter" value="HIGH" checked /> HIGH</label>
+              <label style="display:inline-flex; gap:4px; margin:0;"><input type="checkbox" class="tierFilter" value="MEDIUM" checked /> MEDIUM</label>
+              <label style="display:inline-flex; gap:4px; margin:0;"><input type="checkbox" class="tierFilter" value="LOW" checked /> LOW</label>
+            </div>
+            <button id="downloadCsvBtn">Download Dispatch Plan (CSV)</button>
+          </div>
+          <div class="table-wrap" id="dispatchTableWrap"></div>
+        </div>
+      </section>
+
+      <!-- TAB 6 -->
+      <section id="tab6" class="panel">
+        <div class="card">
+          <h3 style="margin-top:0;">Engineering Methodology &amp; Anti-Leakage Protocol</h3>
+          <ul>
+            <li><strong>Piecewise Linear RUL Target:</strong> <code>RUL(u, t) = min(RUL_max, T_max(u) - t)</code> models the healthy early-cycle incubation plateau.</li>
+            <li><strong>GroupKFold Cross-Validation:</strong> Partitioned strictly by <code>unit_nr</code> so no engine appears in both training and validation folds.</li>
+            <li><strong>Causal Temporal Features:</strong> Backward rolling means (5, 15), rolling standard deviations, and lag differences (1, 5) strictly prevent future leakage.</li>
+            <li><strong>NASA Asymmetric Scoring:</strong> Late predictions (predicted &gt; actual) are penalized exponentially harder (<code>exp(d/10) - 1</code>) than conservative early alerts (<code>exp(-d/13) - 1</code>).</li>
+          </ul>
+        </div>
+      </section>
+    </main>
+  </div>
+
+  <script>
+    let currentData = null;
+
+    document.querySelectorAll('.tab-btn').forEach(btn => {
+      btn.addEventListener('click', () => {
+        document.querySelectorAll('.tab-btn').forEach(b => b.classList.remove('active'));
+        document.querySelectorAll('.panel').forEach(p => p.classList.remove('active'));
+        btn.classList.add('active');
+        document.getElementById(btn.dataset.tab).classList.add('active');
+        window.dispatchEvent(new Event('resize'));
+      });
+    });
+
+    const rulClipInput = document.getElementById('rulClipInput');
+    rulClipInput.addEventListener('input', () => {
+      document.getElementById('rulClipLabel').textContent = rulClipInput.value;
+    });
+
+    async function loadFleet() {
+      const ds = document.getElementById('datasetSelect').value;
+      const clip = rulClipInput.value;
+      document.getElementById('loadingStatus').textContent = `Loading ${ds} telemetry and running RUL inference...`;
+      const res = await fetch(`/api/fleet?dataset=${encodeURIComponent(ds)}&rul_clip=${encodeURIComponent(clip)}`);
+      if (!res.ok) {
+        const err = await res.json();
+        document.getElementById('loadingStatus').textContent = `Error: ${err.detail || res.statusText}`;
+        return;
+      }
+      currentData = await res.json();
+      renderDashboard(currentData);
+      document.getElementById('loadingStatus').textContent = '';
+    }
+
+    async function uploadCsv() {
+      const fileInput = document.getElementById('csvUploadInput');
+      if (!fileInput.files.length) {
+        alert('Please choose a CSV/TSV file first.');
+        return;
+      }
+      const formData = new FormData();
+      formData.append('file', fileInput.files[0]);
+      const clip = rulClipInput.value;
+      document.getElementById('loadingStatus').textContent = 'Analyzing uploaded telemetry file...';
+      const res = await fetch(`/api/upload?rul_clip=${encodeURIComponent(clip)}`, {
+        method: 'POST',
+        body: formData
+      });
+      if (!res.ok) {
+        const err = await res.json();
+        document.getElementById('loadingStatus').textContent = `Upload error: ${err.detail || res.statusText}`;
+        return;
+      }
+      currentData = await res.json();
+      renderDashboard(currentData);
+      document.getElementById('loadingStatus').textContent = 'Custom telemetry loaded.';
+    }
+
+    function renderDashboard(data) {
+      const badge = document.getElementById('datasetBadge');
+      if (data.meta && data.meta.is_synthetic) {
+        badge.className = 'badge badge-synth';
+        badge.textContent = 'SYNTHETIC DEMONSTRATION DATA';
+      } else {
+        badge.className = 'badge badge-real';
+        badge.textContent = `REAL BENCHMARK / TELEMETRY (${data.meta.dataset_id || 'CUSTOM'})`;
+      }
+
+      // Tab 1: Audit KPIs & Lifespan
+      const a = data.audit;
+      document.getElementById('auditKpis').innerHTML = [
+        ['Total Records', a.total_records.toLocaleString()],
+        ['Engine Fleet Units', a.num_units],
+        ['Missing Cells', a.total_missing_cells],
+        ['Duplicate Rows', a.duplicate_rows],
+        ['Zero-Variance Sensors', a.constant_columns.length],
+      ].map(([l, v]) => `<div class="card"><div class="kpi-label">${l}</div><div class="kpi-value">${v}</div></div>`).join('');
+
+      document.getElementById('auditDetails').innerHTML = `
+        <p><strong>Integrity Status:</strong> ${a.is_clean ? 'Passed all aerospace quality checks' : 'Quality warnings detected'}</p>
+        <p><strong>Zero-Variance Filtered Columns:</strong> <code>${a.constant_columns.length ? a.constant_columns.join(', ') : 'None'}</code></p>
+      `;
+
+      Plotly.newPlot('lifespanPlot', [{
+        x: data.lifespans,
+        type: 'histogram',
+        nbinsx: 20,
+        marker: { color: '#1E40AF' }
+      }], {
+        margin: { l: 40, r: 15, t: 20, b: 40 },
+        xaxis: { title: 'Total Cycles to Failure' },
+        yaxis: { title: 'Engines' }
+      }, { responsive: true });
+
+      const cols = data.sample_columns;
+      document.getElementById('sampleTableWrap').innerHTML = `
+        <table>
+          <thead><tr>${cols.map(c => `<th>${c}</th>`).join('')}</tr></thead>
+          <tbody>${data.sample_rows.map(r => `<tr>${cols.map(c => `<td>${r[c] ?? ''}</td>`).join('')}</tr>`).join('')}</tbody>
+        </table>`;
+
+      // Tab 2: Sensors
+      const sensorSel = document.getElementById('sensorSelect');
+      sensorSel.innerHTML = data.available_sensors.map(s => `<option value="${s}">${s}</option>`).join('');
+      if (data.default_sensor) {
+        sensorSel.value = data.default_sensor.sensor;
+        renderSensorSection(data.default_sensor);
+      }
+
+      // Tab 3: Benchmark & Diagnostics
+      document.getElementById('benchmarkTableWrap').innerHTML = `
+        <table>
+          <thead><tr><th>Model Architecture</th><th>MAE (Cycles)</th><th>RMSE (Cycles)</th><th>R² Score</th><th>NASA Score</th></tr></thead>
+          <tbody>${data.benchmark.map(b => `
+            <tr><td>${b.model}</td><td>${b.mae}</td><td>${b.rmse}</td><td>${b.r2}</td><td>${b.nasa_score}</td></tr>`).join('')}
+          </tbody>
+        </table>`;
+
+      const d = data.diagnostics;
+      const maxVal = Math.max(...d.y_true, ...d.y_pred, 1);
+      Plotly.newPlot('parityPlot', [
+        { x: d.y_true, y: d.y_pred, mode: 'markers', type: 'scatter', name: 'Predictions', marker: { color: '#1E40AF', opacity: 0.5 } },
+        { x: [0, maxVal], y: [0, maxVal], mode: 'lines', name: 'Ideal Parity', line: { color: '#DC2626', dash: 'dash' } }
+      ], {
+        title: 'Actual vs Predicted RUL',
+        xaxis: { title: 'Actual RUL' },
+        yaxis: { title: 'Predicted RUL' },
+        margin: { l: 45, r: 15, t: 40, b: 40 }
+      }, { responsive: true });
+
+      Plotly.newPlot('residualPlot', [{
+        x: d.residuals,
+        type: 'histogram',
+        nbinsx: 30,
+        marker: { color: '#2563EB' }
+      }], {
+        title: 'Residuals (Predicted - Actual)',
+        xaxis: { title: 'Residual Error (Cycles)' },
+        yaxis: { title: 'Count' },
+        shapes: [{ type: 'line', x0: 0, x1: 0, y0: 0, y1: 1, yref: 'paper', line: { color: '#0F172A', dash: 'dash' } }],
+        margin: { l: 45, r: 15, t: 40, b: 40 }
+      }, { responsive: true });
+
+      if (d.feature_importances.length) {
+        const fi = [...d.feature_importances].reverse();
+        Plotly.newPlot('fiPlot', [{
+          x: fi.map(x => x.importance),
+          y: fi.map(x => x.feature),
+          type: 'bar',
+          orientation: 'h',
+          marker: { color: '#1E40AF' }
+        }], {
+          title: 'Top 15 Predictive Degradation Indicators',
+          margin: { l: 160, r: 20, t: 40, b: 40 }
+        }, { responsive: true });
+      }
+
+      // Tab 4: Unit Inspector
+      const unitSel = document.getElementById('unitSelect');
+      unitSel.innerHTML = data.units.map(u => `<option value="${u}">Unit ${u}</option>`).join('');
+      if (data.default_unit) {
+        unitSel.value = String(data.default_unit.unit_nr);
+        renderUnitSection(data.default_unit);
+      }
+
+      // Tab 5: Dispatch Plan
+      const tc = data.tier_counts;
+      document.getElementById('tierKpis').innerHTML = [
+        ['CRITICAL AOG Risk', tc.CRITICAL, '#DC2626'],
+        ['HIGH Priority', tc.HIGH, '#EA580C'],
+        ['MEDIUM Monitoring', tc.MEDIUM, '#CA8A04'],
+        ['LOW Nominal', tc.LOW, '#16A34A']
+      ].map(([l, v, c]) => `<div class="card" style="border-top:4px solid ${c};"><div class="kpi-label">${l}</div><div class="kpi-value">${v} engines</div></div>`).join('');
+
+      renderDispatchTable();
+    }
+
+    function renderSensorSection(sp) {
+      const m = sp.metadata || {};
+      document.getElementById('sensorMetaBox').innerHTML = `
+        <strong>${m.name || sp.sensor}</strong> (${sp.sensor})<br />
+        ${m.desc || ''} &middot; Unit: ${m.unit || '-'} &middot; Subsystem: ${m.subsystem || 'General'}`;
+
+      Plotly.newPlot('sensorTracePlot', sp.traces.map(t => ({
+        x: t.cycles,
+        y: t.values,
+        mode: 'lines',
+        name: `Unit ${t.unit_nr}`
+      })), {
+        xaxis: { title: 'Flight Cycles Completed' },
+        yaxis: { title: m.unit || sp.sensor },
+        margin: { l: 50, r: 15, t: 20, b: 40 }
+      }, { responsive: true });
+
+      const boxes = Object.entries(sp.phase_boxes).map(([phase, vals]) => ({
+        y: vals,
+        name: phase,
+        type: 'box'
+      }));
+      Plotly.newPlot('sensorBoxPlot', boxes, {
+        yaxis: { title: sp.sensor },
+        margin: { l: 50, r: 15, t: 20, b: 40 }
+      }, { responsive: true });
+    }
+
+    function renderUnitSection(u) {
+      const r = u.risk;
+      document.getElementById('unitCards').innerHTML = `
+        <div class="card" style="border-left:5px solid ${r.color};">
+          <div class="kpi-label">Fleet Unit ${u.unit_nr}</div>
+          <div class="kpi-value">${u.current_cycle} Cycles</div>
+          <span class="risk-pill" style="background:${r.color}; margin-top:6px;">${r.tier}</span>
+        </div>
+        <div class="card">
+          <div class="kpi-label">Estimated Remaining Life</div>
+          <div class="kpi-value" style="color:#1E40AF;">${u.predicted_rul} Cycles</div>
+          <div class="status-line">Actual RUL: ${u.actual_rul !== null ? u.actual_rul + ' cycles' : 'N/A'}</div>
+        </div>
+        <div class="card" style="background:#F0FDF4; border-color:#BBF7D0;">
+          <div class="kpi-label" style="color:#166534;">Recommended Airbus Action</div>
+          <div style="font-weight:700; color:#14532D; margin-top:4px;">${r.action}</div>
+          <div class="status-line" style="color:#15803D;">${r.description}</div>
+        </div>`;
+
+      const traces = [];
+      if (u.actual_trajectory && u.actual_trajectory.length) {
+        traces.push({ x: u.cycles, y: u.actual_trajectory, mode: 'lines', name: 'Ground Truth RUL', line: { color: '#10B981', width: 2.5 } });
+      }
+      traces.push({ x: u.cycles, y: u.predicted_trajectory, mode: 'lines', name: 'Estimated RUL', line: { color: '#2563EB', dash: 'dash', width: 2 } });
+
+      Plotly.newPlot('unitTrajectoryPlot', traces, {
+        title: `Lifecycle Tracking for Engine Unit ${u.unit_nr}`,
+        xaxis: { title: 'Operational Cycles Completed' },
+        yaxis: { title: 'Remaining Useful Life (Cycles)' },
+        shapes: [{ type: 'rect', xref: 'paper', x0: 0, x1: 1, y0: 0, y1: 30, fillcolor: '#DC2626', opacity: 0.1, line: { width: 0 } }],
+        margin: { l: 50, r: 20, t: 40, b: 40 }
+      }, { responsive: true });
+    }
+
+    function renderDispatchTable() {
+      if (!currentData) return;
+      const checked = new Set([...document.querySelectorAll('.tierFilter:checked')].map(c => c.value));
+      const rows = currentData.dispatch.filter(r => checked.has(r.tier));
+      document.getElementById('dispatchTableWrap').innerHTML = `
+        <table>
+          <thead><tr><th>Unit ID</th><th>Cycles</th><th>Predicted RUL</th><th>Actual RUL</th><th>Error</th><th>Risk Tier</th><th>Maintenance Action</th></tr></thead>
+          <tbody>${rows.map(r => `
+            <tr>
+              <td>${r.unit_nr}</td>
+              <td>${r.time_cycles}</td>
+              <td><strong>${r.predicted_rul}</strong></td>
+              <td>${r.actual_rul ?? 'N/A'}</td>
+              <td>${r.residual_error ?? 'N/A'}</td>
+              <td><span class="risk-pill" style="background:${r.color};">${r.tier}</span></td>
+              <td>${r.action}</td>
+            </tr>`).join('')}
+          </tbody>
+        </table>`;
+    }
+
+    document.getElementById('reloadBtn').addEventListener('click', loadFleet);
+    document.getElementById('uploadBtn').addEventListener('click', uploadCsv);
+    document.querySelectorAll('.tierFilter').forEach(cb => cb.addEventListener('change', renderDispatchTable));
+
+    document.getElementById('updateSensorBtn').addEventListener('click', async () => {
+      const ds = document.getElementById('datasetSelect').value;
+      const sensor = document.getElementById('sensorSelect').value;
+      const units = document.getElementById('unitsInput').value;
+      const res = await fetch(`/api/sensor/${encodeURIComponent(sensor)}?dataset=${encodeURIComponent(ds)}&rul_clip=${rulClipInput.value}&units=${encodeURIComponent(units)}`);
+      if (res.ok) renderSensorSection(await res.json());
+    });
+
+    document.getElementById('inspectUnitBtn').addEventListener('click', async () => {
+      const ds = document.getElementById('datasetSelect').value;
+      const unit = document.getElementById('unitSelect').value;
+      const res = await fetch(`/api/unit/${encodeURIComponent(unit)}?dataset=${encodeURIComponent(ds)}&rul_clip=${rulClipInput.value}`);
+      if (res.ok) renderUnitSection(await res.json());
+    });
+
+    document.getElementById('runSimBtn').addEventListener('click', async () => {
+      const res = await fetch('/api/predict', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          dataset: document.getElementById('datasetSelect').value,
+          rul_clip: Number(rulClipInput.value),
+          time_cycles: Number(document.getElementById('sim_cycles').value),
+          s_2: Number(document.getElementById('sim_s2').value),
+          s_3: Number(document.getElementById('sim_s3').value),
+          s_4: Number(document.getElementById('sim_s4').value),
+          s_7: Number(document.getElementById('sim_s7').value),
+          s_11: Number(document.getElementById('sim_s11').value),
+          s_15: Number(document.getElementById('sim_s15').value),
+          s_12: Number(document.getElementById('sim_s12').value),
+          s_17: Number(document.getElementById('sim_s17').value),
+        })
+      });
+      if (res.ok) {
+        const data = await res.json();
+        const box = document.getElementById('simResultBox');
+        box.style.display = 'block';
+        box.style.borderLeftColor = data.risk.color;
+        box.innerHTML = `<strong>Predicted RUL: ${data.predicted_rul} Cycles</strong> &middot; Risk Tier: <span style="color:${data.risk.color}; font-weight:700;">${data.risk.tier}</span><br />${data.risk.action} (${data.risk.description})`;
+      }
+    });
+
+    document.getElementById('downloadCsvBtn').addEventListener('click', () => {
+      const ds = document.getElementById('datasetSelect').value;
+      const tiers = [...document.querySelectorAll('.tierFilter:checked')].map(c => c.value).join(',');
+      window.location.href = `/api/dispatch.csv?dataset=${encodeURIComponent(ds)}&rul_clip=${rulClipInput.value}&tiers=${encodeURIComponent(tiers)}`;
+    });
+
+    loadFleet();
+  </script>
+</body>
+</html>

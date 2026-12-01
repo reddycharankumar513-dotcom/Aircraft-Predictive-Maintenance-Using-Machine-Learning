@@ -11,9 +11,12 @@ CMAPSS_DIR = PROJECT_ROOT / "CMAPSSData"
 DATA_DIR = PROJECT_ROOT / "data"
 MODELS_DIR = PROJECT_ROOT / "models"
 
-# Ensure runtime directories exist
-DATA_DIR.mkdir(parents=True, exist_ok=True)
-MODELS_DIR.mkdir(parents=True, exist_ok=True)
+# Ensure runtime directories exist (no-op on read-only serverless filesystems)
+for _dir in (DATA_DIR, MODELS_DIR):
+    try:
+        _dir.mkdir(parents=True, exist_ok=True)
+    except OSError:
+        pass
 
 # NASA C-MAPSS Column Definitions
 INDEX_COLS = ["unit_nr", "time_cycles"]

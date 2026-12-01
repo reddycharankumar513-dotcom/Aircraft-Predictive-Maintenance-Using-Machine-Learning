@@ -1,0 +1,15 @@
+.venv/
+venv/
+__pycache__/
+*.py[cod]
+.pytest_cache/
+tests/
+*.log
+.streamlit/
+streamlit_app.py
+Dockerfile
+.dockerignore
+render.yaml
+requirements-streamlit.txt
+CMAPSSData/Damage Propagation Modeling.pdf
+models/*.png

@@ -1,0 +1,10 @@
+-r requirements.txt
+
+# Visualization & Streamlit Dashboard
+matplotlib>=3.7.0
+plotly>=5.15.0
+streamlit>=1.30.0
+
+# Testing & Quality
+pytest>=7.4.0
+httpx>=0.27.0

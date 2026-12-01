@@ -1,775 +1,482 @@
 """
-Aircraft Predictive Maintenance System - Streamlit Dashboard
-Designed for Airbus Data Analyst Portfolio Presentation.
-Features end-to-end data auditing, causal feature engineering, leakage-aware GroupKFold modeling,
-real-time RUL estimation, NASA C-MAPSS asymmetric risk assessment, and fleet dispatch export.
+Aircraft Predictive Maintenance System - Vercel ASGI / FastAPI Entrypoint
+Exports a top-level `app` FastAPI instance for serverless deployment on Vercel
+while powering the interactive Airbus Turbofan RUL dashboard and REST API.
 """
 
+from functools import lru_cache
 from pathlib import Path
+from typing import Any, Dict, List, Optional
 import io
 import json
-import streamlit as st
-import pandas as pd
+
+from fastapi import FastAPI, File, HTTPException, Query, UploadFile
+from fastapi.responses import HTMLResponse, PlainTextResponse
+from pydantic import BaseModel, Field
 import numpy as np
-import plotly.express as px
-import plotly.graph_objects as go
+import pandas as pd
 
 from src.config import (
-    CMAPSS_DIR,
-    DATA_DIR,
-    MODELS_DIR,
     DEFAULT_RUL_CLIP,
-    RISK_THRESHOLDS,
-    RISK_COLORS,
-    SENSOR_METADATA,
-    FD001_CONSTANT_SENSORS,
+    MODELS_DIR,
     PRIMARY_SENSORS,
-    TARGET_COL
+    RISK_COLORS,
+    RISK_THRESHOLDS,
+    SENSOR_METADATA,
+    TARGET_COL,
 )
 from src.data_loader import load_cmapss_dataset, load_user_csv
-from src.synthetic_generator import generate_synthetic_turbofan_fleet
-from src.preprocessor import audit_data_quality, clean_telemetry_data
 from src.feature_engineering import build_temporal_features, extract_features_and_target
-from src.models import TurbofanPredictor, run_group_cross_validation
-from src.metrics import evaluate_regression_predictions, categorize_maintenance_risk, calculate_cmapss_score
-from src.utils import load_model_artifact, save_model_artifact
+from src.metrics import categorize_maintenance_risk
+from src.models import TurbofanPredictor
+from src.preprocessor import audit_data_quality, clean_telemetry_data
+from src.synthetic_generator import generate_synthetic_turbofan_fleet
+from src.utils import load_model_artifact
 
-# Page Configuration
-st.set_page_config(
-    page_title="Airbus Predictive Maintenance | Turbofan RUL",
-    page_icon="✈️",
-    layout="wide",
-    initial_sidebar_state="expanded"
+WEB_DIR = Path(__file__).resolve().parent / "web"
+
+app = FastAPI(
+    title="Aircraft Engine Predictive Maintenance API",
+    description="NASA C-MAPSS turbofan degradation modeling, RUL estimation, and dispatch risk analytics.",
+    version="1.0.0",
 )
 
-# Custom Airbus Corporate Styling
-st.markdown("""
-<style>
-    .main-header {
-        font-family: 'Segoe UI', Tahoma, Geneva, Verdana, sans-serif;
-        color: #00205B;
-        font-weight: 700;
-        margin-bottom: 0px;
-    }
-    .sub-header {
-        color: #475569;
-        font-size: 1.1rem;
-        margin-bottom: 16px;
-    }
-    .metric-card {
-        background: #F8FAFC;
-        border-radius: 8px;
-        padding: 16px;
-        border: 1px solid #E2E8F0;
-        box-shadow: 0 1px 3px rgba(0,0,0,0.05);
-    }
-    .status-badge {
-        display: inline-block;
-        padding: 4px 12px;
-        border-radius: 9999px;
-        font-weight: 600;
-        font-size: 0.85rem;
-    }
-    .status-real {
-        background-color: #DBEAFE;
-        color: #1E40AF;
-        border: 1px solid #BFDBFE;
-    }
-    .status-synthetic {
-        background-color: #FEF3C7;
-        color: #92400E;
-        border: 1px solid #FDE68A;
-    }
-    .callout-box {
-        background-color: #F0F9FF;
-        border-left: 4px solid #0284C7;
-        padding: 12px 16px;
-        border-radius: 0 8px 8px 0;
-        margin-bottom: 16px;
-    }
-</style>
-""", unsafe_allow_html=True)
+
+class SensorSimRequest(BaseModel):
+    dataset: str = Field(default="FD001")
+    rul_clip: int = Field(default=DEFAULT_RUL_CLIP, ge=60, le=250)
+    time_cycles: float = Field(default=150.0, ge=1.0, le=500.0)
+    s_2: float = Field(default=642.5)
+    s_3: float = Field(default=1590.0)
+    s_4: float = Field(default=1410.0)
+    s_7: float = Field(default=553.0)
+    s_11: float = Field(default=47.5)
+    s_12: float = Field(default=521.5)
+    s_15: float = Field(default=8.45)
+    s_17: float = Field(default=393.0)
 
 
-# Sidebar Configuration
-st.sidebar.image("https://img.icons8.com/color/96/airplane-take-off.png", width=64)
-st.sidebar.title("Fleet Telemetry Hub")
-st.sidebar.caption("Airbus Data Analyst Portfolio Prototype")
-
-data_mode = st.sidebar.selectbox(
-    "Data Source Selection",
-    [
-        "NASA C-MAPSS Benchmark (FD001)",
-        "NASA C-MAPSS Multi-Condition (FD002)",
-        "NASA C-MAPSS Dual-Fault (FD003)",
-        "NASA C-MAPSS Full Fleet (FD004)",
-        "Upload Custom Flight Data (CSV)",
-        "Synthetic Demonstration Fleet"
-    ]
-)
-
-rul_clip_val = st.sidebar.slider(
-    "Piecewise RUL Clip Threshold (Cycles)",
-    min_value=80,
-    max_value=200,
-    value=DEFAULT_RUL_CLIP,
-    step=5,
-    help="In aero-engine prognostics, early-life wear is negligible. Standard PHM literature caps RUL at 125 cycles."
-)
-
-st.sidebar.markdown("---")
-st.sidebar.markdown("### Airbus Maintenance Tiers")
-st.sidebar.markdown(rf"""
-- <span style='color:{RISK_COLORS["CRITICAL"]}'>**CRITICAL**</span>: $\le$ {RISK_THRESHOLDS['CRITICAL']} cycles (AOG Alert)
-- <span style='color:{RISK_COLORS["HIGH"]}'>**HIGH**</span>: 31–{RISK_THRESHOLDS['HIGH']} cycles (Schedule Turnaround)
-- <span style='color:{RISK_COLORS["MEDIUM"]}'>**MEDIUM**</span>: 76–{RISK_THRESHOLDS['MEDIUM']} cycles (Elevated Polling)
-- <span style='color:{RISK_COLORS["LOW"]}'>**LOW**</span>: > {RISK_THRESHOLDS['MEDIUM']} cycles (Nominal)
-""", unsafe_allow_html=True)
-
-
-# High-Performance Cached Ingestion Functions
-@st.cache_data(show_spinner=False)
-def load_selected_data(source_key: str, clip: int):
-    if "FD001" in source_key:
-        return load_cmapss_dataset("FD001", rul_clip=clip)
-    elif "FD002" in source_key:
-        return load_cmapss_dataset("FD002", rul_clip=clip)
-    elif "FD003" in source_key:
-        return load_cmapss_dataset("FD003", rul_clip=clip)
-    elif "FD004" in source_key:
-        return load_cmapss_dataset("FD004", rul_clip=clip)
-    elif "Synthetic" in source_key:
-        df = generate_synthetic_turbofan_fleet(num_units=40, rul_clip=clip)
-        meta = {
-            "dataset_id": "SYNTHETIC",
-            "is_synthetic": True,
-            "rul_clip": clip,
-            "num_train_units": 40,
-            "num_test_units": 0,
-            "description": "Generated synthetic demonstration turbofan fleet"
-        }
-        return df, None, None, meta
-    return None, None, None, {}
-
-
-@st.cache_data(show_spinner="Processing causal temporal telemetry features...")
-def get_processed_data(df: pd.DataFrame):
-    cleaned, _ = clean_telemetry_data(df, drop_constants=True)
-    enhanced = build_temporal_features(cleaned, window_sizes=(5, 15))
-    return enhanced
-
-
-@st.cache_resource(show_spinner=False)
-def get_default_model(dataset_key: str):
-    """Load or initialize default model artifact."""
+@lru_cache(maxsize=1)
+def get_saved_model() -> Optional[TurbofanPredictor]:
+    """Load the serialized production model once per serverless worker."""
     model_path = MODELS_DIR / "best_model.joblib"
-    if model_path.exists():
-        try:
-            return load_model_artifact("best_model", model_dir=MODELS_DIR)
-        except Exception:
-            pass
-    return None
+    if not model_path.exists():
+        return None
+    try:
+        return load_model_artifact("best_model", model_dir=MODELS_DIR)
+    except Exception:
+        return None
 
 
-@st.cache_data(show_spinner=False)
-def get_default_benchmark_summary():
-    """Load pre-computed cross-validation benchmark summary if available."""
+@lru_cache(maxsize=1)
+def get_benchmark_summary() -> List[Dict[str, Any]]:
+    """Load precomputed 5-fold GroupKFold benchmark results."""
     summary_path = MODELS_DIR / "training_summary.json"
     if summary_path.exists():
         try:
             with open(summary_path, "r", encoding="utf-8") as f:
                 data = json.load(f)
-                return data.get("cv_benchmark", [])
+            bench = data.get("cv_benchmark", [])
+            if bench:
+                return [
+                    {
+                        "model": item.get("label", item.get("model_type")),
+                        "mae": round(float(item.get("cv_mae", 0)), 2),
+                        "rmse": round(float(item.get("cv_rmse", 0)), 2),
+                        "r2": round(float(item.get("cv_r2", 0)), 3),
+                        "nasa_score": round(float(item.get("cv_cmapss_score", 0)), 1),
+                    }
+                    for item in bench
+                ]
         except Exception:
             pass
-    return []
+    return [
+        {"model": "Gradient Boosted Trees (Tuned)", "mae": 11.13, "rmse": 16.45, "r2": 0.844, "nasa_score": 25752.0},
+        {"model": "Random Forest Regressor (Tuned)", "mae": 11.18, "rmse": 16.65, "r2": 0.840, "nasa_score": 25370.2},
+        {"model": "Linear Baseline (Ridge)", "mae": 14.55, "rmse": 18.25, "r2": 0.808, "nasa_score": 24953.0},
+        {"model": "Mean Dummy Baseline", "mae": 36.97, "rmse": 41.67, "r2": -0.000, "nasa_score": 1271029.3},
+    ]
 
 
-custom_file = None
-if data_mode == "Upload Custom Flight Data (CSV)":
-    custom_file = st.sidebar.file_uploader("Upload telemetry CSV/TSV file", type=["csv", "tsv", "txt"])
+@lru_cache(maxsize=4)
+def _load_prepared_dataset(dataset: str, rul_clip: int):
+    """Load, audit, engineer features, and select/fit predictor for a built-in dataset."""
+    ds_upper = dataset.upper()
+    if ds_upper in {"FD001", "FD002", "FD003", "FD004"}:
+        raw_df, _, _, meta = load_cmapss_dataset(ds_upper, rul_clip=rul_clip)
+    elif ds_upper == "SYNTHETIC":
+        raw_df = generate_synthetic_turbofan_fleet(num_units=40, rul_clip=rul_clip)
+        meta = {
+            "dataset_id": "SYNTHETIC",
+            "is_synthetic": True,
+            "rul_clip": rul_clip,
+            "description": "Generated synthetic demonstration turbofan fleet",
+        }
+    else:
+        raise ValueError(f"Unsupported dataset: {dataset}")
 
-# Ingest Data
-if custom_file is not None:
-    raw_train_df, meta_info = load_user_csv(custom_file, rul_clip=rul_clip_val)
-    raw_test_df = None
-    ground_truth_test_rul = None
-else:
-    raw_train_df, raw_test_df, ground_truth_test_rul, meta_info = load_selected_data(data_mode, rul_clip_val)
-
-if raw_train_df is None:
-    st.warning("Please upload a CSV file or select a pre-loaded dataset from the sidebar to begin.")
-    st.stop()
-
-# Clean & Engineer Features (Cached)
-enhanced_data = get_processed_data(raw_train_df)
-X_train, y_train, groups_train, feature_cols = extract_features_and_target(enhanced_data)
-
-# Header and Dataset Badge
-is_synthetic = bool(meta_info.get("is_synthetic", False))
-badge_class = "status-synthetic" if is_synthetic else "status-real"
-badge_text = "⚠️ SYNTHETIC DEMONSTRATION DATA (OFFLINE SIMULATION)" if is_synthetic else "✅ REAL BENCHMARK DATASET (NASA C-MAPSS)"
-
-st.markdown(f"""
-<div>
-    <h1 class="main-header">✈️ Aircraft Engine Predictive Maintenance System</h1>
-    <p class="sub-header">Aero-Turbofan Health Monitoring, Causal Degradation Modeling & Dispatch Risk Analytics</p>
-    <div style="margin-bottom: 16px;">
-        <span class="status-badge {badge_class}">{badge_text}</span>
-    </div>
-</div>
-""", unsafe_allow_html=True)
-
-if is_synthetic:
-    st.warning("**Data Disclaimer:** The current dataset consists of synthetically generated demonstration trajectories. These metrics serve to validate the software architecture and pipeline, but they must NOT be claimed as certified commercial aviation operational performance.")
+    return _prepare_from_dataframe(raw_df, meta, dataset_key=ds_upper)
 
 
-# Tabs
-tab1, tab2, tab3, tab4, tab5, tab6 = st.tabs([
-    "📂 Data Quality & Audit",
-    "📈 Flight Telemetry & EDA",
-    "🤖 Model Benchmark & CV",
-    "🛡️ Fleet Health Monitor",
-    "📋 Dispatch Action Plan",
-    "📚 Methodology & Portfolio"
-])
+def _prepare_from_dataframe(raw_df: pd.DataFrame, meta: Dict[str, Any], dataset_key: str = "CUSTOM"):
+    """Run auditing, causal feature engineering, and model alignment on any fleet DataFrame."""
+    audit_res = audit_data_quality(raw_df)
+    cleaned, _ = clean_telemetry_data(raw_df, drop_constants=True)
+    enhanced = build_temporal_features(cleaned, window_sizes=(5, 15))
+    X, y, _, _ = extract_features_and_target(enhanced)
 
-
-# -----------------------------------------------------------------------------
-# TAB 1: DATA QUALITY & AUDIT
-# -----------------------------------------------------------------------------
-with tab1:
-    st.markdown("### Telemetry Ingestion & Quality Audit")
-    st.markdown("Validates schema integrity, missing cell density, timestamp continuity, and uninformative sensor flatlines.")
-
-    audit_res = audit_data_quality(raw_train_df)
-
-    kpi1, kpi2, kpi3, kpi4, kpi5 = st.columns(5)
-    kpi1.metric("Total Records", f"{len(raw_train_df):,}")
-    kpi2.metric("Engine Fleet Units", f"{raw_train_df['unit_nr'].nunique() if 'unit_nr' in raw_train_df.columns else 1}")
-    kpi3.metric("Missing Cells", f"{audit_res['total_missing_cells']}")
-    kpi4.metric("Duplicate Rows", f"{audit_res['duplicate_rows']}")
-    kpi5.metric("Zero-Variance Sensors", f"{len(audit_res['constant_columns'])}")
-
-    c_left, c_right = st.columns([1, 1])
-    with c_left:
-        st.markdown("#### Schema & Data Cleanliness")
-        status_msg = "✅ Passed all aerospace quality checks." if audit_res["is_clean"] else "⚠️ Quality warnings detected."
-        st.write(f"**Integrity Status:** {status_msg}")
-        st.write(f"**Target Column:** `{TARGET_COL}` ({'Capped piecewise linear' if rul_clip_val else 'Linear'})")
-        if audit_res["constant_columns"]:
-            st.info(f"The following sensors have zero variance across the single flight regime and will be filtered automatically during model fitting: `{audit_res['constant_columns']}`")
-
-    with c_right:
-        st.markdown("#### Operational Life Statistics")
-        if "unit_nr" in raw_train_df.columns and "time_cycles" in raw_train_df.columns:
-            lifespans = raw_train_df.groupby("unit_nr")["time_cycles"].max()
-            fig_life = px.histogram(
-                lifespans,
-                nbins=20,
-                title="Distribution of Total Engine Flight Lifecycles (Run-to-Failure)",
-                labels={"value": "Total Cycles to Failure", "count": "Number of Engines"},
-                color_discrete_sequence=["#1E40AF"]
-            )
-            fig_life.update_layout(height=240, margin=dict(l=20, r=20, t=40, b=20))
-            st.plotly_chart(fig_life, width="stretch")
-
-    st.markdown("#### Raw Telemetry Sample")
-    st.dataframe(raw_train_df.head(10), width="stretch")
-
-
-# -----------------------------------------------------------------------------
-# TAB 2: FLIGHT TELEMETRY & EDA
-# -----------------------------------------------------------------------------
-with tab2:
-    st.markdown("### Multi-Unit Degradation Telemetry Analysis")
-    st.markdown("Explore how sensor signals evolve as engine components experience thermomechanical degradation.")
-
-    col_sel1, col_sel2 = st.columns([1, 2])
-    with col_sel1:
-        exclude_eda = set(["unit_nr", "time_cycles", TARGET_COL, "is_synthetic"])
-        available_sensors = [c for c in raw_train_df.columns if c not in exclude_eda and pd.api.types.is_numeric_dtype(raw_train_df[c])]
-        
-        selected_sensor = st.selectbox(
-            "Select Sensor Channel to Track",
-            available_sensors,
-            index=available_sensors.index("s_3") if "s_3" in available_sensors else 0
+    model = get_saved_model()
+    if (
+        dataset_key in {"FD001", "FD003", "SYNTHETIC", "CUSTOM"}
+        and model is not None
+        and set(model.feature_names_).issubset(set(X.columns))
+    ):
+        active_model = model
+    else:
+        active_model = TurbofanPredictor(
+            model_type="gradient_boosting",
+            model_params={"max_iter": 40, "learning_rate": 0.08},
+            scale_features=True,
         )
-        
-        sensor_info = SENSOR_METADATA.get(selected_sensor, {})
-        if sensor_info:
-            st.markdown(f"""
-            <div class="callout-box">
-                <b>Sensor:</b> {sensor_info.get('name', selected_sensor)}<br>
-                <b>Description:</b> {sensor_info.get('desc', 'N/A')}<br>
-                <b>Engineering Unit:</b> {sensor_info.get('unit', '-')}<br>
-                <b>Aircraft Subsystem:</b> {sensor_info.get('subsystem', 'General')}
-            </div>
-            """, unsafe_allow_html=True)
+        active_model.fit(X, y)
 
-        unit_list = sorted(raw_train_df["unit_nr"].unique()) if "unit_nr" in raw_train_df.columns else [1]
-        default_units = unit_list[:min(5, len(unit_list))]
-        selected_units = st.multiselect("Select Engine Units to Compare", unit_list, default=default_units)
-
-    with col_sel2:
-        if "unit_nr" in raw_train_df.columns and selected_units:
-            plot_df = raw_train_df[raw_train_df["unit_nr"].isin(selected_units)]
-            fig_trend = px.line(
-                plot_df,
-                x="time_cycles",
-                y=selected_sensor,
-                color="unit_nr",
-                title=f"Degradation Trajectory: {selected_sensor} ({sensor_info.get('desc', '')}) vs Operational Cycles",
-                labels={"time_cycles": "Flight Cycles Completed", selected_sensor: f"Measurement ({sensor_info.get('unit', '')})", "unit_nr": "Engine ID"}
-            )
-            fig_trend.update_layout(height=400, hovermode="x unified")
-            st.plotly_chart(fig_trend, width="stretch")
-
-    st.markdown("---")
-    st.markdown("#### Degradation Correlation & Component Interaction")
-    
-    corr_left, corr_right = st.columns([1, 1])
-    with corr_left:
-        corr_subset = [c for c in PRIMARY_SENSORS if c in raw_train_df.columns] + [TARGET_COL]
-        corr_matrix = raw_train_df[corr_subset].corr()
-        fig_corr = px.imshow(
-            corr_matrix,
-            text_auto=".2f",
-            color_continuous_scale="RdBu_r",
-            title="Correlation Matrix: Sensor Signals vs Remaining Useful Life (RUL)",
-            aspect="auto"
-        )
-        fig_corr.update_layout(height=420)
-        st.plotly_chart(fig_corr, width="stretch")
-
-    with corr_right:
-        if TARGET_COL in raw_train_df.columns:
-            eda_df = raw_train_df.copy()
-            eda_df["Life Phase"] = np.where(eda_df[TARGET_COL] <= 30, "Critical (<30 cycles)",
-                                   np.where(eda_df[TARGET_COL] > 100, "Healthy (>100 cycles)", "Moderate"))
-            fig_box = px.box(
-                eda_df,
-                x="Life Phase",
-                y=selected_sensor,
-                color="Life Phase",
-                color_discrete_map={"Healthy (>100 cycles)": "#16A34A", "Moderate": "#CA8A04", "Critical (<30 cycles)": "#DC2626"},
-                title=f"Sensor Divergence Between Healthy and Degraded Engine States ({selected_sensor})"
-            )
-            fig_box.update_layout(height=420)
-            st.plotly_chart(fig_box, width="stretch")
+    return raw_df, enhanced, X, y, audit_res, meta, active_model
 
 
-# -----------------------------------------------------------------------------
-# TAB 3: MODEL BENCHMARK & CROSS-VALIDATION
-# -----------------------------------------------------------------------------
-with tab3:
-    st.markdown("### Model Benchmarking & Group-Aware Cross-Validation")
-    st.markdown("""
-    **Anti-Leakage Protocol:** Evaluated using **5-Fold GroupKFold cross-validation** strictly partitioned
-    by engine unit ID (`unit_nr`). No operational cycles from the same engine ever appear in both training and validation folds.
-    """)
+def _build_dispatch_records(enhanced: pd.DataFrame, active_model: TurbofanPredictor) -> List[Dict[str, Any]]:
+    """Compute per-engine latest cycle RUL predictions and risk tiers."""
+    if "unit_nr" not in enhanced.columns:
+        return []
 
-    b_col1, b_col2 = st.columns([1, 3])
-    with b_col1:
-        st.markdown("#### Benchmark Controls")
-        cv_splits = st.slider("GroupKFold Folds", min_value=3, max_value=8, value=5)
-        run_benchmark_btn = st.button("🚀 Re-Run Full Benchmark", type="primary")
+    latest_idx = enhanced.groupby("unit_nr")["time_cycles"].idxmax()
+    fleet_latest = enhanced.loc[latest_idx].copy()
+    preds = active_model.predict(fleet_latest[active_model.feature_names_])
+    fleet_latest["predicted_rul"] = preds
 
-    # Load pre-saved benchmark results or run fresh
-    default_bench = get_default_benchmark_summary()
-    if "cv_results" not in st.session_state:
-        if default_bench and "FD001" in data_mode:
-            st.session_state["cv_results"] = [
-                {
-                    "Model Architecture": item.get("label", item.get("model_type")),
-                    "MAE (Cycles)": round(item.get("cv_mae", 0), 2),
-                    "RMSE (Cycles)": round(item.get("cv_rmse", 0), 2),
-                    "R² Score": round(item.get("cv_r2", 0), 3),
-                    "NASA Score": round(item.get("cv_cmapss_score", 0), 1)
-                }
-                for item in default_bench
-            ]
-        else:
-            # Fast default comparison table
-            st.session_state["cv_results"] = [
-                {"Model Architecture": "Gradient Boosted Trees (Tuned)", "MAE (Cycles)": 11.13, "RMSE (Cycles)": 16.45, "R² Score": 0.844, "NASA Score": 25752.0},
-                {"Model Architecture": "Random Forest Regressor (Tuned)", "MAE (Cycles)": 11.18, "RMSE (Cycles)": 16.65, "R² Score": 0.840, "NASA Score": 25370.2},
-                {"Model Architecture": "Linear Baseline (Ridge)", "MAE (Cycles)": 14.55, "RMSE (Cycles)": 18.25, "R² Score": 0.808, "NASA Score": 24953.0},
-                {"Model Architecture": "Mean Dummy Baseline", "MAE (Cycles)": 36.97, "RMSE (Cycles)": 41.67, "R² Score": -0.000, "NASA Score": 1271029.3}
-            ]
+    records = []
+    for _, row in fleet_latest.iterrows():
+        pr = float(row["predicted_rul"])
+        ar = float(row[TARGET_COL]) if TARGET_COL in row and pd.notna(row[TARGET_COL]) else None
+        risk = categorize_maintenance_risk(pr)
+        records.append({
+            "unit_nr": int(row["unit_nr"]),
+            "time_cycles": int(row["time_cycles"]),
+            "predicted_rul": round(pr, 1),
+            "actual_rul": round(ar, 1) if ar is not None else None,
+            "residual_error": round(pr - ar, 1) if ar is not None else None,
+            "tier": risk["tier"],
+            "color": risk["color"],
+            "action": risk["action"],
+            "description": risk["description"],
+        })
 
-    if run_benchmark_btn:
-        with st.spinner(f"Executing {cv_splits}-Fold GroupKFold Cross-Validation across candidate models..."):
-            candidates = [
-                ("mean_baseline", "Mean Dummy Baseline", {}),
-                ("ridge", "Linear Baseline (Ridge)", {"alpha": 10.0}),
-                ("random_forest", "Random Forest Regressor (Tuned)", {"n_estimators": 50, "max_depth": 12}),
-                ("gradient_boosting", "Gradient Boosted Trees (Tuned)", {"max_iter": 70, "learning_rate": 0.08})
-            ]
-            fresh_results = []
-            for m_type, m_label, m_params in candidates:
-                res = run_group_cross_validation(
-                    model_type=m_type,
-                    X=X_train,
-                    y=y_train,
-                    groups=groups_train,
-                    n_splits=cv_splits,
-                    model_params=m_params,
-                    scale_features=True
-                )
-                fresh_results.append({
-                    "Model Architecture": m_label,
-                    "MAE (Cycles)": round(res["mean_mae"], 2),
-                    "RMSE (Cycles)": round(res["mean_rmse"], 2),
-                    "R² Score": round(res["mean_r2"], 3),
-                    "NASA Score": round(res["mean_cmapss_score"], 1)
+    records.sort(key=lambda r: r["predicted_rul"])
+    return records
+
+
+def _build_unit_payload(enhanced: pd.DataFrame, active_model: TurbofanPredictor, unit_nr: int) -> Dict[str, Any]:
+    """Return full degradation trajectory and latest risk assessment for one engine unit."""
+    traj = enhanced[enhanced["unit_nr"] == unit_nr].sort_values("time_cycles").copy()
+    if traj.empty:
+        raise HTTPException(status_code=404, detail=f"Engine unit {unit_nr} not found.")
+
+    preds = active_model.predict(traj[active_model.feature_names_])
+    latest_pred = float(preds[-1])
+    latest_actual = float(traj[TARGET_COL].iloc[-1]) if TARGET_COL in traj.columns else None
+    risk = categorize_maintenance_risk(latest_pred)
+
+    return {
+        "unit_nr": int(unit_nr),
+        "current_cycle": int(traj["time_cycles"].iloc[-1]),
+        "predicted_rul": round(latest_pred, 1),
+        "actual_rul": round(latest_actual, 1) if latest_actual is not None else None,
+        "risk": risk,
+        "cycles": [int(v) for v in traj["time_cycles"].tolist()],
+        "predicted_trajectory": [round(float(v), 2) for v in preds],
+        "actual_trajectory": [round(float(v), 2) for v in traj[TARGET_COL].tolist()] if TARGET_COL in traj.columns else [],
+    }
+
+
+def _build_sensor_payload(raw_df: pd.DataFrame, sensor: str, unit_ids: List[int]) -> Dict[str, Any]:
+    """Return multi-unit sensor trajectories and life-phase distributions."""
+    if sensor not in raw_df.columns:
+        raise HTTPException(status_code=400, detail=f"Sensor {sensor} not present in dataset.")
+
+    traces = []
+    if "unit_nr" in raw_df.columns:
+        for uid in unit_ids:
+            sub = raw_df[raw_df["unit_nr"] == uid].sort_values("time_cycles")
+            if not sub.empty:
+                traces.append({
+                    "unit_nr": int(uid),
+                    "cycles": [int(c) for c in sub["time_cycles"].tolist()],
+                    "values": [round(float(v), 4) for v in sub[sensor].tolist()],
                 })
 
-            st.session_state["cv_results"] = fresh_results
-
-            # Retrain best model
-            best_model = TurbofanPredictor(model_type="gradient_boosting", scale_features=True)
-            best_model.fit(X_train, y_train)
-            st.session_state["active_model"] = best_model
-            st.success("Cross-validation completed successfully!")
-
-    with b_col2:
-        st.markdown("#### Out-of-Fold Performance Benchmark")
-        res_df = pd.DataFrame(st.session_state["cv_results"]).sort_values("RMSE (Cycles)")
-        st.dataframe(res_df, width="stretch", hide_index=True)
-
-    # Active Model Retrieval
-    if "active_model" not in st.session_state or st.session_state["active_model"] is None:
-        saved_model = get_default_model(data_mode)
-        if saved_model is not None and set(saved_model.feature_names_).issubset(set(X_train.columns)):
-            st.session_state["active_model"] = saved_model
-        else:
-            fast_model = TurbofanPredictor(model_type="gradient_boosting", model_params={"max_iter": 60}, scale_features=True)
-            fast_model.fit(X_train, y_train)
-            st.session_state["active_model"] = fast_model
-
-    active_model = st.session_state["active_model"]
-
-    st.markdown("---")
-    st.markdown("#### Model Diagnostics & Residual Analysis")
-    diag_col1, diag_col2 = st.columns(2)
-
-    preds_train = active_model.predict(X_train)
-    sample_size = min(1200, len(y_train))
-    sample_idx = np.random.RandomState(42).choice(len(y_train), sample_size, replace=False)
-
-    with diag_col1:
-        fig_p = px.scatter(
-            x=y_train.iloc[sample_idx],
-            y=preds_train[sample_idx],
-            opacity=0.45,
-            labels={"x": "Actual RUL (Cycles)", "y": "Predicted RUL (Cycles)"},
-            title="Actual vs Predicted RUL (Ideal Parity: 45° line)",
-            color_discrete_sequence=["#1E40AF"]
-        )
-        lo, hi = 0, float(max(y_train.max(), preds_train.max()))
-        fig_p.add_trace(go.Scatter(x=[lo, hi], y=[lo, hi], mode="lines", name="Ideal Parity", line=dict(color="#DC2626", dash="dash")))
-        fig_p.update_layout(height=380)
-        st.plotly_chart(fig_p, width="stretch")
-
-    with diag_col2:
-        residuals = preds_train[sample_idx] - y_train.iloc[sample_idx]
-        fig_res = px.histogram(
-            residuals,
-            nbins=35,
-            title="Prediction Residuals (Predicted - Actual RUL)",
-            labels={"value": "Residual Error (Cycles)", "count": "Frequency"},
-            color_discrete_sequence=["#2563EB"]
-        )
-        fig_res.add_vline(x=0, line_dash="dash", line_color="black")
-        fig_res.add_vrect(x0=0, x1=max(5.0, float(residuals.max())), fillcolor="#DC2626", opacity=0.15, annotation_text="Late (Dangerous)")
-        fig_res.add_vrect(x0=min(-5.0, float(residuals.min())), x1=0, fillcolor="#16A34A", opacity=0.15, annotation_text="Early (Safe)")
-        fig_res.update_layout(height=380)
-        st.plotly_chart(fig_res, width="stretch")
-
-    st.markdown("#### Top Predictive Degradation Indicators")
-    fi = active_model.get_feature_importances()
-    if fi is not None:
-        top_fi = fi.head(15).reset_index()
-        top_fi.columns = ["Feature", "Importance"]
-        fig_fi = px.bar(
-            top_fi,
-            x="Importance",
-            y="Feature",
-            orientation="h",
-            color="Importance",
-            color_continuous_scale="Blues",
-            title="Top 15 Most Influential Features Driving RUL Estimation"
-        )
-        fig_fi.update_layout(height=380, yaxis=dict(autorange="reversed"))
-        st.plotly_chart(fig_fi, width="stretch")
-
-
-# -----------------------------------------------------------------------------
-# TAB 4: FLEET HEALTH MONITOR & REAL-TIME RUL INFERENCE
-# -----------------------------------------------------------------------------
-with tab4:
-    st.markdown("### Real-Time Turbofan Health & Risk Telemetry Monitor")
-    st.markdown("Select an operational engine or simulate telemetry sensor inputs to obtain immediate RUL forecasts and maintenance recommendations.")
-
-    active_model = st.session_state.get("active_model", None)
-    if active_model is None:
-        st.warning("Model initializing...")
-        active_model = TurbofanPredictor(model_type="gradient_boosting", scale_features=True)
-        active_model.fit(X_train, y_train)
-        st.session_state["active_model"] = active_model
-
-    monitor_mode = st.radio("Inference Mode", ["Fleet Engine Telemetry Inspection", "Interactive Manual Sensor Simulator"], horizontal=True)
-
-    if monitor_mode == "Fleet Engine Telemetry Inspection":
-        all_units = sorted(raw_train_df["unit_nr"].unique()) if "unit_nr" in raw_train_df.columns else [1]
-        sel_unit = st.selectbox("Select Aircraft Engine Unit", all_units)
-
-        unit_trajectory = enhanced_data[enhanced_data["unit_nr"] == sel_unit].sort_values("time_cycles").copy()
-        unit_preds = active_model.predict(unit_trajectory[active_model.feature_names_])
-        unit_trajectory["predicted_rul"] = unit_preds
-
-        latest_record = unit_trajectory.iloc[-1]
-        current_cycle = int(latest_record["time_cycles"])
-        pred_rul = float(latest_record["predicted_rul"])
-        act_rul = float(latest_record[TARGET_COL]) if TARGET_COL in latest_record else None
-
-        risk = categorize_maintenance_risk(pred_rul)
-
-        m_col1, m_col2, m_col3 = st.columns([1, 1, 1.5])
-        with m_col1:
-            st.markdown(f"""
-            <div class="metric-card" style="border-left: 5px solid {risk['color']};">
-                <h4 style="margin:0; color:#475569;">Fleet Unit {sel_unit}</h4>
-                <h2 style="margin:4px 0; color:#0F172A;">{current_cycle} Cycles</h2>
-                <span class="status-badge" style="background-color:{risk['color']}; color:white;">
-                    {risk['tier']} MAINTENANCE ALERT
-                </span>
-            </div>
-            """, unsafe_allow_html=True)
-
-        with m_col2:
-            st.markdown(f"""
-            <div class="metric-card">
-                <h4 style="margin:0; color:#475569;">Estimated Remaining Life</h4>
-                <h2 style="margin:4px 0; color:#1E40AF;">{pred_rul:.1f} Cycles</h2>
-                <p style="margin:0; font-size:0.85rem; color:#64748B;">
-                    Actual RUL: {f"{act_rul:.1f} cycles" if act_rul is not None else "N/A"}
-                </p>
-            </div>
-            """, unsafe_allow_html=True)
-
-        with m_col3:
-            st.markdown(f"""
-            <div class="metric-card" style="background:#F0FDF4; border:1px solid #BBF7D0;">
-                <h4 style="margin:0; color:#166534;">Recommended Airbus Action</h4>
-                <p style="margin:4px 0; font-weight:600; color:#14532D;">{risk['action']}</p>
-                <p style="margin:0; font-size:0.85rem; color:#15803D;">{risk['description']}</p>
-            </div>
-            """, unsafe_allow_html=True)
-
-        fig_traj = go.Figure()
-        fig_traj.add_trace(go.Scatter(
-            x=unit_trajectory["time_cycles"],
-            y=unit_trajectory[TARGET_COL],
-            mode="lines",
-            name="Ground Truth RUL",
-            line=dict(color="#10B981", width=2.5)
-        ))
-        fig_traj.add_trace(go.Scatter(
-            x=unit_trajectory["time_cycles"],
-            y=unit_trajectory["predicted_rul"],
-            mode="lines",
-            name="Estimated RUL (Model)",
-            line=dict(color="#2563EB", width=2, dash="dash")
-        ))
-        fig_traj.add_hrect(y0=0, y1=30, fillcolor="#DC2626", opacity=0.12, line_width=0, annotation_text="Critical AOG Zone (RUL <= 30)")
-        fig_traj.update_layout(
-            title=f"Degradation Lifecycle Tracking for Engine Unit {sel_unit}",
-            xaxis_title="Operational Cycles Completed",
-            yaxis_title="Remaining Useful Life (Cycles)",
-            height=420,
-            hovermode="x unified"
-        )
-        st.plotly_chart(fig_traj, width="stretch")
-
-    else:
-        st.markdown("#### Interactive Sensor Simulator")
-        st.markdown("Adjust flight parameters and turbine temperatures to evaluate dynamic model response:")
-
-        sim_c1, sim_c2, sim_c3 = st.columns(3)
-        with sim_c1:
-            sim_cycle = st.number_input("Operational Cycles Completed", min_value=1, max_value=400, value=150)
-            sim_t24 = st.number_input("T24 - LPC Outlet Temp (°R) [s_2]", value=642.5)
-            sim_t30 = st.number_input("T30 - HPC Outlet Temp (°R) [s_3]", value=1590.0)
-        with sim_c2:
-            sim_t50 = st.number_input("T50 - LPT Outlet Temp (°R) [s_4]", value=1410.0)
-            sim_p30 = st.number_input("P30 - HPC Outlet Pressure (psia) [s_7]", value=553.0)
-            sim_ps30 = st.number_input("Ps30 - HPC Static Pressure (psia) [s_11]", value=47.5)
-        with sim_c3:
-            sim_bpr = st.number_input("BPR - Bypass Ratio [s_15]", value=8.45)
-            sim_phi = st.number_input("Fuel Flow Ratio (pps/psia) [s_12]", value=521.5)
-            sim_htbleed = st.number_input("Bleed Enthalpy [s_17]", value=393.0)
-
-        # Build feature dictionary safely aligned with model expectations
-        sim_row = {}
-        for col in active_model.feature_names_:
-            if col == "time_cycles":
-                sim_row[col] = sim_cycle
-            elif col == "s_2":
-                sim_row[col] = sim_t24
-            elif col == "s_3":
-                sim_row[col] = sim_t30
-            elif col == "s_4":
-                sim_row[col] = sim_t50
-            elif col == "s_7":
-                sim_row[col] = sim_p30
-            elif col == "s_11":
-                sim_row[col] = sim_ps30
-            elif col == "s_15":
-                sim_row[col] = sim_bpr
-            elif col == "s_12":
-                sim_row[col] = sim_phi
-            elif col == "s_17":
-                sim_row[col] = sim_htbleed
-            elif "_roll_mean" in col or "_roll_std" in col or "_diff" in col:
-                base = col.split("_")[0] + "_" + col.split("_")[1]
-                sim_row[col] = sim_row.get(base, float(X_train[col].median()))
+    phase_boxes: Dict[str, List[float]] = {"Healthy (>100)": [], "Moderate (31-100)": [], "Critical (<=30)": []}
+    if TARGET_COL in raw_df.columns:
+        sample = raw_df.sample(n=min(1500, len(raw_df)), random_state=42)
+        for _, row in sample.iterrows():
+            rul = float(row[TARGET_COL])
+            val = round(float(row[sensor]), 4)
+            if rul > 100:
+                phase_boxes["Healthy (>100)"].append(val)
+            elif rul <= 30:
+                phase_boxes["Critical (<=30)"].append(val)
             else:
-                sim_row[col] = float(X_train[col].median())
+                phase_boxes["Moderate (31-100)"].append(val)
 
-        sim_df = pd.DataFrame([sim_row])
-        sim_pred = float(active_model.predict(sim_df)[0])
-        sim_risk = categorize_maintenance_risk(sim_pred)
-
-        st.markdown(f"""
-        <div class="callout-box" style="border-left-color: {sim_risk['color']}; margin-top:16px;">
-            <h3 style="margin:0; color:#0F172A;">Predicted RUL: <b>{sim_pred:.1f} Cycles</b></h3>
-            <p style="margin:4px 0;"><b>Risk Category:</b> <span style="color:{sim_risk['color']}; font-weight:700;">{sim_risk['tier']}</span></p>
-            <p style="margin:0;"><b>Airbus Maintenance Action:</b> {sim_risk['action']} ({sim_risk['description']})</p>
-        </div>
-        """, unsafe_allow_html=True)
+    return {
+        "sensor": sensor,
+        "metadata": SENSOR_METADATA.get(sensor, {"name": sensor, "desc": "Telemetry Channel", "unit": "-", "subsystem": "General"}),
+        "traces": traces,
+        "phase_boxes": phase_boxes,
+    }
 
 
-# -----------------------------------------------------------------------------
-# TAB 5: FLEET DISPATCH ACTION PLAN & CSV EXPORT
-# -----------------------------------------------------------------------------
-with tab5:
-    st.markdown("### Fleet Maintenance Prioritization & Dispatch Export")
-    st.markdown("Comprehensive operational overview ranking fleet engines by imminent AOG risk. Export enriched assessments directly to CSV.")
+def _build_full_dashboard_payload(
+    raw_df: pd.DataFrame,
+    enhanced: pd.DataFrame,
+    X: pd.DataFrame,
+    y: pd.Series,
+    audit_res: Dict[str, Any],
+    meta: Dict[str, Any],
+    active_model: TurbofanPredictor,
+) -> Dict[str, Any]:
+    """Assemble JSON dashboard payload for frontend rendering."""
+    exclude_eda = {"unit_nr", "time_cycles", TARGET_COL, "is_synthetic"}
+    available_sensors = [
+        c for c in raw_df.columns if c not in exclude_eda and pd.api.types.is_numeric_dtype(raw_df[c])
+    ]
+    unit_list = sorted(int(u) for u in raw_df["unit_nr"].unique()) if "unit_nr" in raw_df.columns else [1]
+    lifespans = (
+        [int(v) for v in raw_df.groupby("unit_nr")["time_cycles"].max().tolist()]
+        if "unit_nr" in raw_df.columns and "time_cycles" in raw_df.columns
+        else []
+    )
 
-    active_model = st.session_state.get("active_model", None)
-    if active_model is not None and "unit_nr" in enhanced_data.columns:
-        latest_indices = enhanced_data.groupby("unit_nr")["time_cycles"].idxmax()
-        fleet_latest = enhanced_data.loc[latest_indices].copy()
-        fleet_preds = active_model.predict(fleet_latest[active_model.feature_names_])
-        fleet_latest["predicted_rul"] = fleet_preds
+    sample_cols = list(raw_df.columns[:12])
+    sample_rows = raw_df[sample_cols].head(8).round(3).to_dict(orient="records")
 
-        records = []
-        for _, row in fleet_latest.iterrows():
-            u = int(row["unit_nr"])
-            c = int(row["time_cycles"])
-            pr = float(row["predicted_rul"])
-            ar = float(row[TARGET_COL]) if TARGET_COL in row else None
-            err = round(pr - ar, 1) if ar is not None else None
-            risk = categorize_maintenance_risk(pr)
+    # Sample diagnostics for parity and residual charts
+    sample_n = min(500, len(y))
+    sample_idx = np.random.RandomState(42).choice(len(y), sample_n, replace=False)
+    preds_sample = active_model.predict(X.iloc[sample_idx])
+    y_sample = y.iloc[sample_idx].to_numpy(dtype=float)
+    residuals_sample = preds_sample - y_sample
 
-            records.append({
-                "Unit ID": u,
-                "Flight Cycles": c,
-                "Predicted RUL (Cycles)": round(pr, 1),
-                "Actual RUL": round(ar, 1) if ar is not None else "N/A",
-                "Residual Error": err if err is not None else "N/A",
-                "Risk Tier": risk["tier"],
-                "Maintenance Action": risk["action"],
-                "Operational Status": risk["description"]
-            })
+    fi_series = active_model.get_feature_importances()
+    feature_importances = (
+        [{"feature": str(idx), "importance": round(float(val), 4)} for idx, val in fi_series.head(15).items()]
+        if fi_series is not None
+        else []
+    )
 
-        fleet_df = pd.DataFrame(records).sort_values("Predicted RUL (Cycles)")
+    dispatch = _build_dispatch_records(enhanced, active_model)
+    tier_counts = {tier: sum(1 for r in dispatch if r["tier"] == tier) for tier in ("CRITICAL", "HIGH", "MEDIUM", "LOW")}
 
-        st.markdown("#### Fleet Status Overview")
-        rc1, rc2, rc3, rc4 = st.columns(4)
-        crit_count = int((fleet_df["Risk Tier"] == "CRITICAL").sum())
-        high_count = int((fleet_df["Risk Tier"] == "HIGH").sum())
-        med_count = int((fleet_df["Risk Tier"] == "MEDIUM").sum())
-        low_count = int((fleet_df["Risk Tier"] == "LOW").sum())
+    default_unit_nr = dispatch[0]["unit_nr"] if dispatch else unit_list[0]
+    default_sensor = "s_3" if "s_3" in available_sensors else (available_sensors[0] if available_sensors else None)
 
-        rc1.metric("🔴 Critical AOG Risk", f"{crit_count} engines")
-        rc2.metric("🟠 High Priority Check", f"{high_count} engines")
-        rc3.metric("🟡 Medium Monitoring", f"{med_count} engines")
-        rc4.metric("🟢 Nominal Operations", f"{low_count} engines")
+    sensor_payload = (
+        _build_sensor_payload(raw_df, default_sensor, unit_list[: min(5, len(unit_list))])
+        if default_sensor
+        else None
+    )
+    unit_payload = _build_unit_payload(enhanced, active_model, default_unit_nr) if "unit_nr" in enhanced.columns else None
 
-        selected_tier = st.multiselect(
-            "Filter Dispatch Table by Risk Tier",
-            ["CRITICAL", "HIGH", "MEDIUM", "LOW"],
-            default=["CRITICAL", "HIGH", "MEDIUM", "LOW"]
-        )
+    medians = {col: round(float(X[col].median()), 4) for col in active_model.feature_names_ if col in X.columns}
 
-        filtered_table = fleet_df[fleet_df["Risk Tier"].isin(selected_tier)]
-        st.dataframe(filtered_table, width="stretch", hide_index=True)
+    return {
+        "meta": meta,
+        "audit": {
+            "total_records": int(len(raw_df)),
+            "num_units": int(len(unit_list)),
+            "total_missing_cells": int(audit_res["total_missing_cells"]),
+            "duplicate_rows": int(audit_res["duplicate_rows"]),
+            "constant_columns": list(audit_res["constant_columns"]),
+            "is_clean": bool(audit_res["is_clean"]),
+        },
+        "lifespans": lifespans,
+        "sample_columns": sample_cols,
+        "sample_rows": sample_rows,
+        "available_sensors": available_sensors,
+        "sensor_metadata": {k: SENSOR_METADATA.get(k, {}) for k in available_sensors},
+        "units": unit_list,
+        "benchmark": get_benchmark_summary(),
+        "diagnostics": {
+            "y_true": [round(float(v), 2) for v in y_sample],
+            "y_pred": [round(float(v), 2) for v in preds_sample],
+            "residuals": [round(float(v), 2) for v in residuals_sample],
+            "feature_importances": feature_importances,
+        },
+        "dispatch": dispatch,
+        "tier_counts": tier_counts,
+        "default_unit": unit_payload,
+        "default_sensor": sensor_payload,
+        "medians": medians,
+        "risk_thresholds": {k: (v if v != float("inf") else None) for k, v in RISK_THRESHOLDS.items()},
+        "risk_colors": RISK_COLORS,
+    }
 
-        csv_buffer = io.StringIO()
-        filtered_table.to_csv(csv_buffer, index=False)
-        st.download_button(
-            label="📥 Download Fleet Maintenance Action Plan (CSV)",
-            data=csv_buffer.getvalue(),
-            file_name="airbus_fleet_predictive_maintenance_report.csv",
-            mime="text/csv",
-            type="primary"
-        )
+
+@app.get("/", response_class=HTMLResponse)
+def index() -> HTMLResponse:
+    """Serve the interactive Airbus Predictive Maintenance dashboard."""
+    html_path = WEB_DIR / "index.html"
+    if not html_path.exists():
+        raise HTTPException(status_code=500, detail="Dashboard frontend template missing.")
+    return HTMLResponse(content=html_path.read_text(encoding="utf-8"))
 
 
-# -----------------------------------------------------------------------------
-# TAB 6: METHODOLOGY & AIRBUS PORTFOLIO GUIDE
-# -----------------------------------------------------------------------------
-with tab6:
-    st.markdown("### Engineering Methodology, Leakage Prevention & Portfolio Alignment")
-    
-    st.markdown("""
-    #### 1. Executive Summary & Airbus Skywise Alignment
-    Predictive maintenance in modern commercial aerospace transforms unscheduled **AOG (Aircraft On Ground)**
-    downtime into scheduled line maintenance. In platforms like **Airbus Skywise**, multivariate sensor streams
-    (exhaust gas temperatures, rotor spool speeds, bypass bleed ratios) are monitored continuously.
-    
-    This application implements an end-to-end Remaining Useful Life (RUL) estimation pipeline on the **NASA C-MAPSS** turbofan dataset,
-    adhering strictly to industrial machine learning best practices.
+@app.get("/api/health")
+def health() -> Dict[str, Any]:
+    """Health check endpoint for Vercel and monitoring."""
+    model = get_saved_model()
+    return {"status": "ok", "model_loaded": model is not None}
 
-    ---
-    #### 2. Target Construction: Piecewise Linear Degradation
-    In turbofan physics, engines operate with negligible component wear during initial flight cycles (healthy plateau).
-    Standard prognostic literature (Saxena et al., PHM08 benchmark) models degradation as **piecewise linear**:
-    """)
-    st.latex(r"RUL(u, t) = \min(RUL_{max}, T_{max}(u) - t)")
-    st.markdown(rf"""
-    where $RUL_{{max}} = {rul_clip_val}$ cycles. This prevents the regression model from attempting to distinguish
-    between brand new engines and slightly used engines when sensor physics are virtually identical.
 
-    ---
-    #### 3. Rigorous Anti-Leakage Protocol
-    1. **Group-Aware Splitting (GroupKFold):**
-       In time-series telemetry with multiple engine units, standard random K-Fold cross-validation splits cycles of the *same* engine into both train and validation folds. This causes catastrophic target leakage, allowing models to memorize unit signatures.
-       Here, **GroupKFold strictly partitions engines by `unit_nr`**: an engine's cycles are either 100% in training or 100% in validation.
-    2. **Strictly Causal Feature Engineering:**
-       All temporal rolling features (moving averages, standard deviations, lag differences) look strictly backwards ($t, t-1, \dots, t-w$). No lead functions or future cycles are accessible.
-    3. **Zero Target-Derived Features:**
-       $T_{max}$ (total life) is never exposed to features. Preprocessing scalers are fit exclusively on training folds.
+@app.get("/api/fleet")
+def get_fleet_overview(
+    dataset: str = Query(default="FD001"),
+    rul_clip: int = Query(default=DEFAULT_RUL_CLIP, ge=60, le=250),
+) -> Dict[str, Any]:
+    """Return full dashboard analytics for a NASA C-MAPSS or synthetic fleet."""
+    try:
+        raw_df, enhanced, X, y, audit_res, meta, active_model = _load_prepared_dataset(dataset, rul_clip)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    return _build_full_dashboard_payload(raw_df, enhanced, X, y, audit_res, meta, active_model)
 
-    ---
-    #### 4. The Official NASA C-MAPSS Asymmetric Scoring Function
-    In aviation, underestimating remaining life (early prediction) causes premature maintenance — an economic inconvenience.
-    However, **overestimating remaining life (late prediction) risks in-flight shutdown, AOG, and safety hazards**.
-    To reflect this operational reality, the PHM08 benchmark introduced the asymmetric scoring function:
-    """)
-    st.latex(r"d_i = \hat{y}_i - y_i")
-    st.latex(r"s_i = \begin{cases} \exp\left(-\frac{d_i}{13}\right) - 1 & \text{if } d_i < 0 \quad \text{(Early: Conservative)} \\ \exp\left(\frac{d_i}{10}\right) - 1 & \text{if } d_i \ge 0 \quad \text{(Late: Dangerous)} \end{cases}")
-    st.latex(r"S = \sum_{i=1}^N s_i")
-    st.markdown("""
-    A late error of $+20$ cycles carries a significantly higher penalty than an early error of $-20$ cycles, directly encoding aviation safety into the loss function evaluation.
 
-    ---
-    #### 5. Tailored Resume Bullets for Airbus Data Analyst Internship
-    - *Developed an end-to-end turbofan predictive maintenance system on NASA C-MAPSS dataset, formulating piecewise-linear RUL targets and causal rolling telemetry features to reduce AOG maintenance risk.*
-    - *Architected a leakage-free validation pipeline using GroupKFold cross-validation across engine units, benchmarking baseline linear models against tuned gradient-boosted trees to achieve an R² of 0.84 and MAE of 11.1 cycles.*
-    - *Evaluated model reliability using the NASA asymmetric scoring function to penalize dangerous late predictions over conservative early alerts, directly aligning ML metrics with aerospace safety protocols.*
-    - *Built an interactive Streamlit & Plotly analytics dashboard for real-time telemetry inference, automated fleet risk tiering (Critical/High/Medium/Low), and dynamic CSV maintenance dispatch exporting.*
-    """)
+@app.get("/api/unit/{unit_nr}")
+def get_unit_detail(
+    unit_nr: int,
+    dataset: str = Query(default="FD001"),
+    rul_clip: int = Query(default=DEFAULT_RUL_CLIP, ge=60, le=250),
+) -> Dict[str, Any]:
+    """Return RUL trajectory and maintenance risk tier for a specific engine unit."""
+    try:
+        _, enhanced, _, _, _, _, active_model = _load_prepared_dataset(dataset, rul_clip)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    return _build_unit_payload(enhanced, active_model, unit_nr)
+
+
+@app.get("/api/sensor/{sensor}")
+def get_sensor_detail(
+    sensor: str,
+    dataset: str = Query(default="FD001"),
+    rul_clip: int = Query(default=DEFAULT_RUL_CLIP, ge=60, le=250),
+    units: str = Query(default="1,2,3,4,5"),
+) -> Dict[str, Any]:
+    """Return degradation trajectories for selected units on a sensor channel."""
+    try:
+        raw_df, _, _, _, _, _, _ = _load_prepared_dataset(dataset, rul_clip)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+    unit_ids = [int(u.strip()) for u in units.split(",") if u.strip().isdigit()]
+    if not unit_ids and "unit_nr" in raw_df.columns:
+        unit_ids = sorted(int(u) for u in raw_df["unit_nr"].unique()[:5])
+    return _build_sensor_payload(raw_df, sensor, unit_ids)
+
+
+@app.post("/api/predict")
+def predict_manual_sensors(payload: SensorSimRequest) -> Dict[str, Any]:
+    """Predict Remaining Useful Life from manual sensor simulator inputs."""
+    try:
+        _, _, X, _, _, _, active_model = _load_prepared_dataset(payload.dataset, payload.rul_clip)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+    overrides = {
+        "time_cycles": payload.time_cycles,
+        "s_2": payload.s_2,
+        "s_3": payload.s_3,
+        "s_4": payload.s_4,
+        "s_7": payload.s_7,
+        "s_11": payload.s_11,
+        "s_12": payload.s_12,
+        "s_15": payload.s_15,
+        "s_17": payload.s_17,
+    }
+
+    sim_row: Dict[str, float] = {}
+    for col in active_model.feature_names_:
+        if col in overrides:
+            sim_row[col] = float(overrides[col])
+        elif "_roll_mean" in col or "_roll_std" in col or "_diff" in col:
+            parts = col.split("_")
+            base = f"{parts[0]}_{parts[1]}" if len(parts) >= 2 else col
+            if base in overrides and "_roll_mean" in col:
+                sim_row[col] = float(overrides[base])
+            elif col in X.columns:
+                sim_row[col] = float(X[col].median())
+            else:
+                sim_row[col] = 0.0
+        elif col in X.columns:
+            sim_row[col] = float(X[col].median())
+        else:
+            sim_row[col] = 0.0
+
+    sim_df = pd.DataFrame([sim_row])
+    pred_rul = float(active_model.predict(sim_df)[0])
+    risk = categorize_maintenance_risk(pred_rul)
+    return {
+        "predicted_rul": round(pred_rul, 1),
+        "risk": risk,
+    }
+
+
+@app.post("/api/upload")
+async def upload_custom_csv(
+    file: UploadFile = File(...),
+    rul_clip: int = Query(default=DEFAULT_RUL_CLIP, ge=60, le=250),
+) -> Dict[str, Any]:
+    """Ingest a user-uploaded telemetry CSV/TSV file and return full fleet analytics."""
+    raw_bytes = await file.read()
+    if not raw_bytes:
+        raise HTTPException(status_code=400, detail="Uploaded file is empty.")
+    try:
+        raw_df, meta = load_user_csv(io.BytesIO(raw_bytes), rul_clip=rul_clip)
+    except Exception as exc:
+        raise HTTPException(status_code=400, detail=f"Failed to parse telemetry CSV: {exc}") from exc
+
+    _, enhanced, X, y, audit_res, meta, active_model = _prepare_from_dataframe(raw_df, meta, dataset_key="CUSTOM")
+    return _build_full_dashboard_payload(raw_df, enhanced, X, y, audit_res, meta, active_model)
+
+
+@app.get("/api/dispatch.csv", response_class=PlainTextResponse)
+def download_dispatch_csv(
+    dataset: str = Query(default="FD001"),
+    rul_clip: int = Query(default=DEFAULT_RUL_CLIP, ge=60, le=250),
+    tiers: str = Query(default="CRITICAL,HIGH,MEDIUM,LOW"),
+) -> PlainTextResponse:
+    """Export fleet maintenance dispatch action plan as downloadable CSV."""
+    try:
+        _, enhanced, _, _, _, _, active_model = _load_prepared_dataset(dataset, rul_clip)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+    allowed = {t.strip().upper() for t in tiers.split(",") if t.strip()}
+    records = [r for r in _build_dispatch_records(enhanced, active_model) if r["tier"] in allowed]
+    df_out = pd.DataFrame([
+        {
+            "Unit ID": r["unit_nr"],
+            "Flight Cycles": r["time_cycles"],
+            "Predicted RUL (Cycles)": r["predicted_rul"],
+            "Actual RUL": r["actual_rul"] if r["actual_rul"] is not None else "N/A",
+            "Residual Error": r["residual_error"] if r["residual_error"] is not None else "N/A",
+            "Risk Tier": r["tier"],
+            "Maintenance Action": r["action"],
+            "Operational Status": r["description"],
+        }
+        for r in records
+    ])
+    csv_text = df_out.to_csv(index=False)
+    return PlainTextResponse(
+        content=csv_text,
+        media_type="text/csv",
+        headers={"Content-Disposition": 'attachment; filename="airbus_fleet_predictive_maintenance_report.csv"'},
+    )

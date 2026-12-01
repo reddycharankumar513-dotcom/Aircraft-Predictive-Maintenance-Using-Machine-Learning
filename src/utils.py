@@ -5,12 +5,14 @@ and generating publication-quality aerospace diagnostic figures.
 """
 
 from pathlib import Path
-from typing import Dict, Any, Optional
+from typing import Dict, Any, Optional, TYPE_CHECKING
 import json
 import joblib
 import numpy as np
 import pandas as pd
-import matplotlib.pyplot as plt
+
+if TYPE_CHECKING:
+    import matplotlib.pyplot as plt
 
 from src.config import MODELS_DIR
 
@@ -75,10 +77,12 @@ def plot_actual_vs_predicted(
     y_pred: np.ndarray,
     title: str = "Actual vs. Predicted RUL",
     save_path: Optional[Path] = None
-) -> plt.Figure:
+) -> "plt.Figure":
     """
     Generate diagnostic Actual vs Predicted scatter plot with perfect-prediction 45-degree parity line.
     """
+    import matplotlib.pyplot as plt
+
     fig, ax = plt.subplots(figsize=(7, 6))
     ax.scatter(y_true, y_pred, alpha=0.45, color="#1E3A8A", edgecolors="none", s=25, label="Operational Engines")
     
@@ -103,11 +107,13 @@ def plot_residual_distribution(
     y_pred: np.ndarray,
     title: str = "Prediction Residuals Distribution",
     save_path: Optional[Path] = None
-) -> plt.Figure:
+) -> "plt.Figure":
     """
     Plot histogram and KDE of prediction residuals (y_pred - y_true).
     Highlights asymmetric aerospace risk: errors > 0 are late predictions (dangerous).
     """
+    import matplotlib.pyplot as plt
+
     residuals = np.asarray(y_pred) - np.asarray(y_true)
     fig, ax = plt.subplots(figsize=(7, 5))
 
